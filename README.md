@@ -19,7 +19,7 @@
 
 ---
 
-Iklil is a dependency-free Ruby feed parser for readers, importers, and
+Iklil is a Ruby feed parser for readers, importers, and
 archivers. It maps supported formats to immutable `Feed`, `Entry`, and
 `Enclosure` values; malformed fields become diagnostics instead of silently
 discarding an entire feed. The name comes from ρ Scorpii and the Arabic
@@ -32,7 +32,7 @@ discarding an entire feed. The name comes from ρ Scorpii and the Arabic
 - Relative URL resolution, date normalization, and common namespace fields
 - Encoding/BOM handling, entity repair, and recovery from truncated or malformed XML
 - Podcast artwork and durations
-- Diagnostics for invalid fields; Ruby standard library only
+- Diagnostics for invalid fields; no runtime dependency beyond REXML
 
 ## Installation
 
@@ -42,8 +42,7 @@ Add `gem "iklil"` to your Gemfile and run `bundle install`, or install directly:
 gem install iklil
 ```
 
-Requires Ruby 3.2 or newer. REXML ships with Ruby as a bundled gem, so an
-application that uses Bundler must also list `gem "rexml"`.
+Requires Ruby 3.2 or newer.
 
 ## Quick start
 

@@ -22,6 +22,7 @@
 - Report excessively nested feeds and dates without a year instead of raising
   `SystemStackError` or inventing a date.
 - Stop loading the `cgi` library, which Ruby 4.0 no longer ships.
+- Declare the REXML dependency, so that `require "iklil"` works under Bundler.
 
 ## 0.1.0 — 2026-09-21
 
