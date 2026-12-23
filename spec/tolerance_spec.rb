@@ -1,0 +1,200 @@
+# frozen_string_literal: true
+
+RSpec.describe Iklil do
+  def rss(channel, item = "")
+    <<~XML
+      <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"
+        xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:media="http://search.yahoo.com/mrss/">
+        <channel>#{channel}<item>#{item}</item></channel>
+      </rss>
+    XML
+  end
+
+  def entry(item, **options) = described_class.parse(rss("", item), **options).entries.first
+  def warnings(feed) = feed.diagnostics.map(&:message)
+
+  describe "XML repair" do
+    it "keeps a feed whose DOCTYPE has no internal subset" do
+      doctype = '<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN" "http://my.netscape.com/rss-0.91.dtd">'
+      feed = described_class.parse(%(<?xml version="1.0"?>#{doctype}<rss version="0.91"><channel><title>T</title></channel></rss>))
+
+      expect(feed.title).to eq("T")
+      expect(feed.diagnostics).to be_empty
+    end
+
+    it "escapes bare ampersands and decodes HTML entities" do
+      feed = described_class.parse(rss("<title>AT&T r&eacute;sum&eacute; &#146; &nope;</title><link>https://e.test/?a=1&b=2</link>"))
+
+      expect(feed.title).to eq("AT&T résumé ’ &nope;")
+      expect(feed.site_url).to eq("https://e.test/?a=1&b=2")
+    end
+
+    it "leaves CDATA sections untouched" do
+      html = "<!DOCTYPE html><p>r&eacute;sum&eacute; &nope; <!-- x --></p>"
+
+      expect(entry("<description><![CDATA[#{html}]]></description>").content).to eq(html)
+    end
+
+    it "recovers entries from a feed truncated at any byte" do
+      source = rss("<title>T</title>", "<title>One</title><link>/1</link></item><item><title>Two</title>" \
+        "<content:encoded><![CDATA[<p>Body</p>]]></content:encoded>").b
+      complete = source.index("</item>")
+      (complete..source.bytesize).each do |length|
+        feed = described_class.parse(source.byteslice(0, length))
+
+        expect(feed.entries.first&.title).to eq("One"), "lost after #{length} bytes"
+      end
+      feed = described_class.parse(source.byteslice(0, source.index("dy</p>")))
+      expect(feed.entries.last.content).to eq("<p>Bo")
+      expect(warnings(feed)).to eq(["repaired malformed XML"])
+      expect(feed).to be_valid
+    end
+
+    it "accepts undeclared prefixes and unescaped HTML" do
+      feed = described_class.parse("<rss version='2.0'><channel><item><dc:creator>Al</dc:creator><description><p>a<br>b</p></description></item></channel></rss>")
+
+      expect(feed.entries.first.authors).to eq(["Al"])
+      expect(feed.entries.first.content).to eq("<p>a<br>b</p>")
+      expect(feed.entries.first).to be_html
+    end
+
+    it "reports excessive nesting instead of exhausting the stack" do
+      feed = described_class.parse(rss("", "#{"<x>" * 20_000}#{"</x>" * 20_000}"))
+
+      expect(warnings(feed)).to eq(["feed is nested too deeply"])
+    end
+
+    it "never expands custom entities" do
+      feed = described_class.parse('<!DOCTYPE rss [<!-- don\'t > ] --><!ENTITY a ">]"><!ENTITY b "&a;&a;">]><rss version="2.0"><channel><title>&b;</title></channel></rss>')
+
+      expect(feed.title).to eq("&b;")
+    end
+  end
+
+  describe "encodings" do
+    {
+      "Shift_JIS" => ["Windows-31J", "日本①"], "EUC-JP" => ["EUC-JP", "日本"], "ISO-2022-JP" => ["ISO-2022-JP", "日本"],
+      "windows-1251" => ["Windows-1251", "Привет"], "ISO-8859-1" => ["Windows-1252", "café “q”"], "GB2312" => ["GB18030", "中文"]
+    }.each do |label, (encoding, text)|
+      it "decodes declared #{label}" do
+        source = %(<?xml version="1.0" encoding="#{label}"?><rss version="2.0"><channel><title>#{text}</title></channel></rss>)
+
+        expect(described_class.parse(source.encode(encoding).b).title).to eq(text)
+        expect(described_class.parse(source).title).to eq(text)
+      end
+    end
+
+    it "detects UTF-16 with and without a byte order mark" do
+      source = '<?xml version="1.0" encoding="UTF-16"?><rss version="2.0"><channel><title>日本</title></channel></rss>'
+      ["UTF-16LE", "UTF-16BE"].each do |encoding|
+        [source, "\uFEFF#{source}"].each do |text|
+          bytes = text.encode(encoding).b
+          expect(described_class.parse(bytes).title).to eq("日本")
+          expect(described_class.detect(bytes)).to eq(:rss2)
+        end
+      end
+    end
+  end
+
+  describe "RSS fields" do
+    it "does not confuse namespaced elements with RSS elements" do
+      feed = described_class.parse(rss(
+        '<atom:link href="https://e.test/feed" rel="self"/><link>https://e.test/</link>',
+        '<media:title>M</media:title><title>T</title><media:thumbnail url="t.png"/>'
+      ))
+
+      expect([feed.url, feed.site_url]).to eq(["https://e.test/feed", "https://e.test/"])
+      expect(feed.entries.first.title).to eq("T")
+      expect(feed.entries.first.extensions).to eq("media:title" => "M", "media:thumbnail" => { "url" => "t.png" })
+    end
+
+    it "keeps repeated structured extensions apart" do
+      extensions = entry("<media:group><media:title>a</media:title></media:group><media:group><media:title>b</media:title></media:group>").extensions
+
+      expect(extensions).to eq("media:group" => [{ "media:title" => "a" }, { "media:title" => "b" }])
+    end
+
+    it "uses a permalink guid as the address" do
+      expect(entry("<guid>https://e.test/1</guid>").url).to eq("https://e.test/1")
+      expect(entry('<guid isPermaLink="false">https://e.test/1</guid>').url).to be_nil
+    end
+
+    it "recognizes HTML descriptions" do
+      expect(entry("<description>&lt;p&gt;x&lt;/p&gt;</description>")).to be_html
+      expect(entry("<description>AT&amp;amp;T</description>")).to be_html
+      expect(entry("<description>1 &lt; 2, List&lt;String&gt;, AT&amp;T</description>")).to be_text
+    end
+
+    it "reads podcast artwork, durations, and media groups" do
+      feed = described_class.parse(rss(
+        '<itunes:image href="/cover.jpg"/>',
+        '<enclosure url="/a.mp3" length="5" type="audio/mpeg"/><itunes:duration>1:02:03</itunes:duration>' \
+        '<media:group><media:content url="/b.mp4" duration="61.5"/></media:group>'
+      ), base_url: "https://e.test/")
+
+      expect(feed.icon).to eq("https://e.test/cover.jpg")
+      expect(feed.entries.first.enclosures.map { |item| [item.url, item.length, item.duration] })
+        .to eq([["https://e.test/a.mp3", 5, 3723], ["https://e.test/b.mp4", nil, 61]])
+    end
+
+    it "rejects dates without a year" do
+      feed = described_class.parse(rss("", "<pubDate>Monday</pubDate>"))
+
+      expect(feed.entries.first.published_at).to be_nil
+      expect(warnings(feed)).to eq(['invalid date "Monday"'])
+    end
+  end
+
+  describe "Atom content" do
+    def atom_entry(body, attributes = "")
+      described_class.parse(%(<feed xmlns="http://www.w3.org/2005/Atom" #{attributes}><entry>#{body}</entry></feed>)).entries.first
+    end
+
+    it "keeps the type of a summary used as content" do
+      expect(atom_entry('<summary type="html">&lt;p&gt;x&lt;/p&gt;</summary>')).to be_html
+    end
+
+    it "serializes XHTML void elements as HTML" do
+      content = atom_entry('<content type="xhtml"><div>a<br/>b<img src="x"/></div></content>').content
+
+      expect(content).to eq('<div>a<br>b<img src="x"></div>')
+    end
+
+    it "survives a relative xml:base without a base URL" do
+      expect(atom_entry('<link href="x"/>', 'xml:base="/blog/"').url).to eq("x")
+    end
+  end
+
+  describe "URLs" do
+    it "resolves relative URLs with non-ASCII characters and spaces" do
+      expect(entry("<link>/記事/1 x</link>", base_url: "https://e.test/").url).to eq("https://e.test/%E8%A8%98%E4%BA%8B/1%20x")
+      expect(entry("<link>https://e.test/記事</link>", base_url: "https://e.test/").url).to eq("https://e.test/記事")
+    end
+  end
+
+  describe "JSON Feed" do
+    def json(feed = {}, **item)
+      described_class.parse(JSON.generate({ version: "https://jsonfeed.org/version/1", title: "日本", items: [item] }.merge(feed)).b, base_url: "https://e.test/")
+    end
+
+    it "reads binary input with and without a byte order mark" do
+      expect(json(content_text: "本文").entries.first.content).to eq("本文")
+      bytes = "\uFEFF#{JSON.generate(version: "https://jsonfeed.org/version/1", title: "日本")}".b
+      expect(described_class.parse(bytes).title).to eq("日本")
+    end
+
+    it "accepts the author object of version 1.0" do
+      expect(json(author: { name: "Al" }).entries.first.authors).to eq(["Al"])
+    end
+
+    it "coerces scalar fields and ignores the others" do
+      feed = json({ icon: "/i.png", feed_url: [] }, id: 5, external_url: "/x", tags: ["a", nil],
+        attachments: [{ url: "/a.mp3", size_in_bytes: 12, duration_in_seconds: 1.5 }])
+      item = feed.entries.first
+
+      expect(feed.icon).to eq("https://e.test/i.png")
+      expect([item.id, item.url, item.categories]).to eq(["5", "https://e.test/x", ["a"]])
+      expect(item.enclosures.map(&:to_h)).to eq([{ url: "https://e.test/a.mp3", type: nil, length: 12, duration: 1, title: nil }])
+    end
+  end
+end

@@ -2,77 +2,84 @@
 
 module Iklil
   class Parser
+    ROOT_TAG = /\A(?>\s+|<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^>\[]*(?:\[.*?\]\s*)?>)*+<([A-Za-z_][\w:.-]*)([^>]*)/im
+    HTML_MARKUP = %r{
+      </?(?:a|abbr|b|blockquote|br|code|del|div|dl|em|figure|h[1-6]|hr|i|iframe|img|li|ol|p|pre|q|s|small|span|strong|sub|sup|table|td|th|tr|u|ul|video)(?:\s[^<>]*)?/?> |
+      &(?:\#\d+|\#x\h+|[a-z][a-z0-9]*);
+    }ix
+    HTML_TYPES = %w[html xhtml text/html application/xhtml+xml].freeze
+
     class << self
       def parse(bytes, base_url:, encoding:)
         data = bytes.respond_to?(:read) ? bytes.read : bytes
-        format = detect(data)
-        return parse_json(data, base_url: base_url) if format == :json_feed
+        return parse_json(data, base_url: base_url) if json_object?(data)
 
-        text = Preprocess.call(data, encoding: encoding)
-        document = xml_document(text)
+        document, repaired = XML.document(Preprocess.call(data, encoding: encoding))
         root = document.root
-        return empty_feed(format, "feed has no root element") unless root
+        return empty_feed(detect(data), "feed has no root element") unless root
 
-        case XML.local_name(root)
-        when "rss"
-          parse_rss(root, base_url: base_url)
-        when "RDF", "rdf"
-          parse_rss1(root, base_url: base_url)
-        when "feed"
-          parse_atom(root, base_url: base_url)
-        else
-          empty_feed(nil, "unsupported feed root #{root.name.inspect}")
-        end
+        feed = case XML.local_name(root)
+               when "rss" then parse_rss(root, base_url: base_url)
+               when "RDF", "rdf" then parse_rss1(root, base_url: base_url)
+               when "feed" then parse_atom(root, base_url: base_url)
+               else return empty_feed(nil, "unsupported feed root #{root.name.inspect}")
+               end
+        return feed unless repaired
+
+        feed.with(diagnostics: [Diagnostic.new(severity: :warning, message: "repaired malformed XML", path: nil), *feed.diagnostics])
       rescue JSON::ParserError => error
         empty_feed(:json_feed, "invalid JSON Feed: #{error.message}")
       rescue REXML::ParseException => error
-        empty_feed(format, "invalid XML: #{error.message}")
+        empty_feed(detect(data), "invalid XML: #{error.message}")
+      rescue SystemStackError
+        empty_feed(detect(data), "feed is nested too deeply")
       rescue StandardError => error
-        empty_feed(format, "could not parse feed: #{error.message}")
+        empty_feed(detect(data), "could not parse feed: #{error.message}")
       end
 
       def detect(bytes)
-        raw = (bytes.respond_to?(:read) ? bytes.read : bytes).to_s.b.sub(/\A(?:\xEF\xBB\xBF|\xFF\xFE|\xFE\xFF)/n, "")
-        stripped = raw.lstrip
-        if stripped.start_with?("{") || stripped.start_with?("[")
-          begin
-            value = JSON.parse(raw.force_encoding(Encoding::UTF_8))
-            return :json_feed if value.is_a?(Hash) && value["version"].to_s.match?(%r{jsonfeed\.org/version/1})
-          rescue JSON::ParserError
-            return :json_feed if raw.match?(/"version"\s*:\s*"https?:\/\/jsonfeed\.org\/version\/1/i)
-          end
+        data = (bytes.respond_to?(:read) ? bytes.read : bytes).to_s
+        if json_object?(data)
+          return :json_feed if json_feed?(JSON.parse(json_text(data)))
+
+          return nil
         end
 
-        root = stripped[/<\s*([A-Za-z_][\w:.-]*)/, 1].to_s.split(":").last
-        case root
+        text = Preprocess.decode(Preprocess.strip_bom(data.b), Preprocess.sniff_encoding(data))
+        name, attributes = text.match(ROOT_TAG)&.captures
+        case name&.split(":")&.last
         when "rss"
-          version = stripped[/<rss\b[^>]*\bversion\s*=\s*["']([^"']+)/i, 1].to_s
-          version.start_with?("0.9") ? :rss09 : :rss2
+          attributes[/\bversion\s*=\s*["']([^"']+)/i, 1].to_s.start_with?("0.9") ? :rss09 : :rss2
         when "RDF", "rdf"
           :rss1
         when "feed"
           :atom
-        else
-          nil
         end
+      rescue JSON::ParserError
+        json_text(data).match?(%r{"version"\s*:\s*"https?:\\?/\\?/jsonfeed\.org\\?/version\\?/1}i) ? :json_feed : nil
       end
 
       private
 
-      def xml_document(text)
-        REXML::Document.new(text)
-      rescue REXML::ParseException
-        recovered = Preprocess.close_open_elements(text)
-        raise if recovered == text
+      def json_object?(data)
+        data.to_s.b.match?(/\A(?:\xEF\xBB\xBF)?\s*\{/n)
+      end
 
-        REXML::Document.new(recovered)
+      def json_feed?(value)
+        value.is_a?(Hash) && value["version"].to_s.match?(%r{jsonfeed\.org/version/1})
+      end
+
+      def json_text(data)
+        Preprocess.strip_bom(data.to_s.b).force_encoding(Encoding::UTF_8).scrub("\uFFFD")
       end
 
       def parse_rss(root, base_url:)
         diagnostics = []
         channel = XML.child(root, "channel") || root
         feed_base = XML.base_url(base_url, channel)
-        entries = XML.children(channel, "item").map.with_index do |item, index|
+        items = XML.children(channel, "item")
+        items = XML.children(root, "item") if items.empty?
+        entries = items.map.with_index do |item, index|
           rss_entry(item, base_url: XML.base_url(feed_base, item), diagnostics: diagnostics, path: "channel/item[#{index}]")
         end
         self_url = XML.children(channel).filter_map do |node|
@@ -81,13 +88,13 @@ module Iklil
           XML.resolve_url(XML.attribute(node, "href"), feed_base)
         end.first
         Feed.new(
-          title: XML.path_text(channel, "title"),
-          subtitle: XML.path_text(channel, "description"),
+          title: XML.deep_text(XML.child(channel, "title")),
+          subtitle: XML.markup(XML.child(channel, "description")),
           url: self_url || feed_base,
           site_url: XML.resolve_url(XML.path_text(channel, "link"), feed_base),
           updated_at: date_value(XML.path_text(channel, "lastBuildDate"), diagnostics, "channel/lastBuildDate"),
           language: XML.path_text(channel, "language"),
-          icon: XML.resolve_url(XML.path_text(channel, "image", "url"), feed_base),
+          icon: rss_icon(channel, feed_base),
           authors: rss_authors(channel),
           entries: entries,
           format: root.attributes["version"].to_s.start_with?("0.9") ? :rss09 : :rss2,
@@ -103,13 +110,13 @@ module Iklil
           rss_entry(item, base_url: XML.base_url(feed_base, item), diagnostics: diagnostics, path: "item[#{index}]")
         end
         Feed.new(
-          title: XML.path_text(channel, "title"),
-          subtitle: XML.path_text(channel, "description"),
+          title: XML.deep_text(XML.child(channel, "title")),
+          subtitle: XML.markup(XML.child(channel, "description")),
           url: feed_base,
           site_url: XML.resolve_url(XML.path_text(channel, "link"), feed_base),
           updated_at: date_value(XML.path_text(channel, "date"), diagnostics, "channel/date"),
           language: XML.path_text(channel, "language"),
-          icon: nil,
+          icon: rss_icon(root, feed_base),
           authors: rss_authors(channel),
           entries: entries,
           format: :rss1,
@@ -143,11 +150,9 @@ module Iklil
 
       def parse_json(bytes, base_url:)
         diagnostics = []
-        raw = bytes.respond_to?(:read) ? bytes.read : bytes
-        value = JSON.parse(raw.to_s.sub(/\A\xEF\xBB\xBF/, ""))
-        unless value.is_a?(Hash) && value["version"].to_s.match?(%r{jsonfeed\.org/version/1})
-          return empty_feed(:json_feed, "JSON document is not JSON Feed 1.x")
-        end
+        value = JSON.parse(json_text(bytes))
+        return empty_feed(nil, "JSON document is not JSON Feed 1.x") unless json_feed?(value)
+
         feed_base = base_url
         entries = Array(value["items"]).each_with_index.each_with_object([]) do |(item, index), result|
           if item.is_a?(Hash)
@@ -157,24 +162,28 @@ module Iklil
           end
         end
         Feed.new(
-          title: value["title"], subtitle: value["description"], url: XML.resolve_url(value["feed_url"], feed_base) || feed_base,
-          site_url: XML.resolve_url(value["home_page_url"], feed_base), updated_at: date_value(value["date_modified"], diagnostics, "date_modified"),
-          language: value["language"], icon: value["icon"], authors: json_authors(value["author"] || value["authors"]),
+          title: json_string(value["title"]), subtitle: json_string(value["description"]),
+          url: XML.resolve_url(json_string(value["feed_url"]), feed_base) || feed_base,
+          site_url: XML.resolve_url(json_string(value["home_page_url"]), feed_base),
+          updated_at: date_value(value["date_modified"], diagnostics, "date_modified"),
+          language: json_string(value["language"]), icon: XML.resolve_url(json_string(value["icon"]), feed_base),
+          authors: json_authors(value["authors"] || value["author"]),
           entries: entries, format: :json_feed, diagnostics: diagnostics
         )
       end
 
       def rss_entry(item, base_url:, diagnostics:, path:)
-        link = XML.resolve_url(XML.path_text(item, "link"), base_url)
-        guid = XML.path_text(item, "guid") || XML.attribute(item, "about")
-        encoded = XML.child(item, "encoded") || XML.children(item).find { |node| node.name.to_s == "content:encoded" }
-        summary = XML.path_text(item, "description")
-        content = encoded ? XML.deep_text(encoded) : summary
-        content_type = encoded ? :html : :text
+        guid_node = XML.child(item, "guid")
+        guid = XML.text(guid_node) || XML.attribute(item, "about")
+        link = XML.resolve_url(XML.path_text(item, "link") || permalink(guid_node), base_url)
+        encoded = XML.child(item, "encoded")
+        summary = XML.markup(XML.child(item, "description"))
+        content = encoded ? XML.markup(encoded) : summary
+        content_type = encoded || content&.match?(HTML_MARKUP) ? :html : :text
         published = XML.path_text(item, "pubDate") || XML.path_text(item, "date")
         updated = XML.path_text(item, "lastBuildDate") || XML.path_text(item, "date")
         Entry.new(
-          id: guid || link || stable_id(item, content), title: XML.path_text(item, "title"), url: link,
+          id: guid || link || stable_id(item, content), title: XML.deep_text(XML.child(item, "title")), url: link,
           summary: summary, content: content, content_type: content_type,
           published_at: date_value(published, diagnostics, "#{path}/pubDate"),
           updated_at: date_value(updated, diagnostics, "#{path}/lastBuildDate"), authors: rss_authors(item),
@@ -187,19 +196,13 @@ module Iklil
       def atom_entry(entry, base_url:, diagnostics:, path:)
         links = XML.children(entry, "link")
         link = links.find { |node| [nil, "alternate"].include?(XML.attribute(node, "rel")) }
-        content_node = XML.child(entry, "content")
-        raw_content_type = XML.attribute(content_node, "type").to_s.downcase
-        content = content_node && (content_node.has_elements? ? XML.inner_xml(content_node) : XML.deep_text(content_node))
-        content_type = if %w[html xhtml text/html application/xhtml+xml].include?(raw_content_type) || (raw_content_type.empty? && content_node&.has_elements?)
-                         :html
-                       else
-                         :text
-                       end
-        summary = XML.deep_text(XML.child(entry, "summary"))
+        summary, summary_type = atom_text(XML.child(entry, "summary"))
+        content, content_type = atom_text(XML.child(entry, "content"))
+        content, content_type = summary, summary_type if content.nil?
         Entry.new(
           id: XML.path_text(entry, "id") || XML.resolve_url(XML.attribute(link, "href"), base_url) || stable_id(entry, content),
           title: XML.deep_text(XML.child(entry, "title")), url: XML.resolve_url(XML.attribute(link, "href"), base_url),
-          summary: summary, content: content || summary, content_type: content_type,
+          summary: summary, content: content, content_type: content_type,
           published_at: date_value(XML.path_text(entry, "published"), diagnostics, "#{path}/published"),
           updated_at: date_value(XML.path_text(entry, "updated"), diagnostics, "#{path}/updated"),
           authors: atom_authors(entry), categories: XML.children(entry, "category").filter_map { |node| XML.attribute(node, "term") || XML.text(node) },
@@ -212,21 +215,22 @@ module Iklil
       end
 
       def json_entry(item, base_url:, diagnostics:, path:)
-        html = item["content_html"]
-        text = item["content_text"]
-        content = html || text || item["summary"]
+        html = json_string(item["content_html"])
+        summary = json_string(item["summary"])
+        content = html || json_string(item["content_text"]) || summary
         content_type = html ? :html : :text
+        url = XML.resolve_url(json_string(item["url"]) || json_string(item["external_url"]), base_url)
         attachments = Array(item["attachments"]).filter_map do |attachment|
           next unless attachment.is_a?(Hash) && attachment["url"]
-          Enclosure.new(url: XML.resolve_url(attachment["url"].to_s, base_url), type: attachment["mime_type"], length: integer(attachment["size_in_bytes"]), duration: attachment["duration_in_seconds"], title: attachment["title"])
+          Enclosure.new(url: XML.resolve_url(attachment["url"], base_url), type: json_string(attachment["mime_type"]), length: integer(attachment["size_in_bytes"]), duration: seconds(attachment["duration_in_seconds"]), title: json_string(attachment["title"]))
         end
         Entry.new(
-          id: item["id"] || XML.resolve_url(item["url"].to_s, base_url) || stable_id(item, content),
-          title: item["title"], url: XML.resolve_url(item["url"].to_s, base_url), summary: item["summary"], content: content,
+          id: json_string(item["id"]) || url || stable_id(item, content),
+          title: json_string(item["title"]), url: url, summary: summary, content: content,
           content_type: content_type, published_at: date_value(item["date_published"], diagnostics, "#{path}/date_published"),
-          updated_at: date_value(item["date_modified"], diagnostics, "#{path}/date_modified"), authors: json_authors(item["author"] || item["authors"]),
-          categories: Array(item["tags"]), enclosures: attachments,
-          extensions: item.reject { |key, _| %w[id title url external_url content_html content_text summary date_published date_modified author authors tags attachments].include?(key) }
+          updated_at: date_value(item["date_modified"], diagnostics, "#{path}/date_modified"), authors: json_authors(item["authors"] || item["author"]),
+          categories: Array(item["tags"]).filter_map { |tag| json_string(tag) }, enclosures: attachments,
+          extensions: item.reject { |key, _| %w[id title url content_html content_text summary date_published date_modified author authors tags attachments].include?(key) }
         )
       end
 
@@ -241,29 +245,62 @@ module Iklil
       end
 
       def json_authors(author)
-        Array(author).filter_map { |value| value.is_a?(Hash) ? (value["name"] || value["url"]) : value }.map(&:to_s).reject(&:empty?).uniq
+        (author.is_a?(Hash) ? [author] : Array(author)).filter_map { |value| value.is_a?(Hash) ? (value["name"] || value["url"]) : value }.map(&:to_s).reject(&:empty?).uniq
+      end
+
+      def json_string(value)
+        value.to_s if value.is_a?(String) || value.is_a?(Numeric)
+      end
+
+      def atom_text(node)
+        return [nil, :text] unless node
+
+        type = XML.attribute(node, "type").to_s.downcase
+        [XML.markup(node), HTML_TYPES.include?(type) || node.has_elements? ? :html : :text]
+      end
+
+      # RSS 2.0 makes a guid the item's address unless isPermaLink says otherwise.
+      def permalink(guid)
+        value = XML.text(guid)
+        value if value&.match?(%r{\Ahttps?://}i) && XML.attribute(guid, "isPermaLink").to_s.downcase != "false"
+      end
+
+      def rss_icon(element, base_url)
+        value = XML.children(element, "image").filter_map { |image| XML.path_text(image, "url") || XML.attribute(image, "href") }.first
+        XML.resolve_url(value, base_url)
       end
 
       def rss_enclosures(item, base_url)
-        XML.children(item).filter_map do |node|
+        duration = XML.path_text(item, "duration")
+        nodes = XML.children(item) + XML.children(item, "group").flat_map { |group| XML.children(group) }
+        nodes.filter_map do |node|
           next unless %w[enclosure content].include?(XML.local_name(node)) && (node.name == "enclosure" || XML.attribute(node, "url"))
-          Enclosure.new(url: XML.resolve_url(XML.attribute(node, "url"), base_url), type: XML.attribute(node, "type"), length: integer(XML.attribute(node, "length") || XML.attribute(node, "fileSize")), duration: XML.attribute(node, "duration"), title: XML.attribute(node, "title"))
+          Enclosure.new(url: XML.resolve_url(XML.attribute(node, "url"), base_url), type: XML.attribute(node, "type"), length: integer(XML.attribute(node, "length") || XML.attribute(node, "fileSize")), duration: seconds(XML.attribute(node, "duration") || duration), title: XML.attribute(node, "title"))
         end
       end
 
       def date_value(value, diagnostics, path)
         return nil if value.nil? || value.to_s.strip.empty?
 
-        DateTime.parse(value.to_s).to_time
+        date = DateTime.parse(value.to_s)
+        # DateTime.parse fills in the current date for a bare weekday or time.
+        raise ArgumentError if (Date._parse(value.to_s).keys & %i[year cwyear]).empty?
+
+        date.to_time
       rescue ArgumentError, TypeError
         diagnostics << Diagnostic.new(severity: :warning, message: "invalid date #{value.inspect}", path: path)
         nil
       end
 
       def integer(value)
-        Integer(value, 10) if value && value.to_s.match?(/\A\d+\z/)
-      rescue ArgumentError
-        nil
+        value.to_i if value.to_s.match?(/\A\s*\d{1,18}\s*\z/)
+      end
+
+      # Accepts seconds, MM:SS, and HH:MM:SS.
+      def seconds(value)
+        return unless value.to_s.match?(/\A\s*(?:\d{1,9}:){0,2}\d{1,9}(?:\.\d+)?\s*\z/)
+
+        value.to_s.split(":").reduce(0) { |total, part| (total * 60) + part.to_i }
       end
 
       def stable_id(value, content)
