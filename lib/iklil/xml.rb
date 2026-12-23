@@ -8,12 +8,21 @@ module Iklil
 
     # Returns the document, and whether it had to be repaired first.
     def document(text)
-      [REXML::Document.new(text), false]
+      [parse(text), false]
     rescue REXML::ParseException
       repaired = Preprocess.rebalance(text)
       raise if repaired.empty?
 
-      [REXML::Document.new(repaired), true]
+      [parse(repaired), true]
+    end
+
+    # REXML refuses text whose references expand to more than 10 KB, as in any long
+    # article. Preprocess leaves no reference that is longer expanded than written, so
+    # the size of the input is a safe limit.
+    def parse(text)
+      document = REXML::Document.new(text)
+      document.entity_expansion_text_limit = text.bytesize if document.respond_to?(:entity_expansion_text_limit=)
+      document
     end
 
     def local_name(element)

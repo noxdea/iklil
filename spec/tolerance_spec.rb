@@ -64,6 +64,14 @@ RSpec.describe Iklil do
       expect(warnings(feed)).to eq(["feed is nested too deeply"])
     end
 
+    it "reads an article with more escaped markup than REXML expands by default" do
+      html = "<p>a &amp; b</p>" * 5_000
+      feed = described_class.parse(rss("", "<description>#{CGI.escapeHTML(html)}</description>"))
+
+      expect(warnings(feed)).to be_empty
+      expect(feed.entries.first.content).to eq(html)
+    end
+
     it "never expands custom entities" do
       feed = described_class.parse('<!DOCTYPE rss [<!-- don\'t > ] --><!ENTITY a ">]"><!ENTITY b "&a;&a;">]><rss version="2.0"><channel><title>&b;</title></channel></rss>')
 
