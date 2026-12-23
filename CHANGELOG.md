@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-24
 
 - Add `Entry#image`, the widest picture that Media RSS, iTunes, an image enclosure, or JSON Feed offers.
 - Use the description in a `media:group`, as in YouTube feeds, and `itunes:summary` when an entry has no other text.
