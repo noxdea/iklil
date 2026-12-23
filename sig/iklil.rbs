@@ -33,6 +33,7 @@ module Iklil
     attr_reader categories: Array[String]
     attr_reader enclosures: Array[Enclosure]
     attr_reader extensions: Hash[String, untyped]
+    attr_reader image: String?
     def html?: () -> bool
     def text?: () -> bool
   end

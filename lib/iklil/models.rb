@@ -11,8 +11,12 @@ module Iklil
 
   Entry = Data.define(
     :id, :title, :url, :summary, :content, :content_type,
-    :published_at, :updated_at, :authors, :categories, :enclosures, :extensions
+    :published_at, :updated_at, :authors, :categories, :enclosures, :extensions, :image
   ) do
+    def initialize(image: nil, **fields)
+      super(image: image, **fields)
+    end
+
     def html?
       content_type == :html
     end

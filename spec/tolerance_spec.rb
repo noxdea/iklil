@@ -145,6 +145,27 @@ RSpec.describe Iklil do
         .to eq([["https://e.test/a.mp3", 5, 3723], ["https://e.test/b.mp4", nil, 61]])
     end
 
+    it "chooses the widest picture of an entry" do
+      expect(entry('<media:thumbnail url="/s.jpg" width="75"/><media:group><media:content url="/v.mp4" type="video/mp4" width="1920"/>' \
+        '<media:content url="/v" type="video/mp4"><media:thumbnail url="/l.jpg" width="640"/></media:content></media:group>',
+        base_url: "https://e.test/").image).to eq("https://e.test/l.jpg")
+      {
+        '<itunes:image href="https://e.test/a"/>' => "https://e.test/a",
+        '<enclosure url="https://e.test/b" type="image/png" length="1"/>' => "https://e.test/b",
+        '<media:content url="https://e.test/c" medium="image"/>' => "https://e.test/c",
+        '<media:content url="https://e.test/d.jpg?w=1"/>' => "https://e.test/d.jpg?w=1",
+        '<enclosure url="https://e.test/e.jpg" type="audio/mpeg" length="1"/>' => nil,
+        "<link>https://e.test/f.jpg</link>" => nil
+      }.each { |item, image| expect(entry(item).image).to eq(image), item }
+    end
+
+    it "falls back to module elements" do
+      fields = entry("<itunes:summary>Notes</itunes:summary><atom:updated>2026-01-02T00:00:00Z</atom:updated>" \
+        '<category>a</category><dc:subject xmlns:dc="http://purl.org/dc/elements/1.1/">b</dc:subject>')
+
+      expect([fields.content, fields.updated_at, fields.categories]).to eq(["Notes", Time.utc(2026, 1, 2), %w[a b]])
+    end
+
     it "rejects dates without a year" do
       feed = described_class.parse(rss("", "<pubDate>Monday</pubDate>"))
 
@@ -160,6 +181,16 @@ RSpec.describe Iklil do
 
     it "keeps the type of a summary used as content" do
       expect(atom_entry('<summary type="html">&lt;p&gt;x&lt;/p&gt;</summary>')).to be_html
+    end
+
+    it "reads the description and picture of a video" do
+      video = atom_entry("<title>T</title><m:group><m:content url='https://e.test/v' type='video/mp4'/>" \
+        "<m:thumbnail url='https://e.test/t.jpg'/><m:description>About &lt;b&gt;</m:description></m:group>",
+        'xmlns:m="http://search.yahoo.com/mrss/"')
+
+      expect([video.summary, video.content, video.content_type, video.image]).to eq(["About <b>", "About <b>", :text, "https://e.test/t.jpg"])
+      expect(atom_entry("<summary>S</summary><m:group><m:description>D</m:description></m:group>", 'xmlns:m="x"').content).to eq("S")
+      expect(atom_entry("<content type='xhtml'><div><img src='x'/></div></content>").image).to be_nil
     end
 
     it "serializes XHTML void elements as HTML" do
@@ -193,6 +224,11 @@ RSpec.describe Iklil do
 
     it "accepts the author object of version 1.0" do
       expect(json(author: { name: "Al" }).entries.first.authors).to eq(["Al"])
+    end
+
+    it "reads the picture of an item" do
+      expect(json(image: "/a.png").entries.first.image).to eq("https://e.test/a.png")
+      expect(json(banner_image: "/b.png").entries.first.image).to eq("https://e.test/b.png")
     end
 
     it "coerces scalar fields and ignores the others" do

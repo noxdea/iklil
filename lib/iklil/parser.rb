@@ -7,6 +7,7 @@ module Iklil
       </?(?:a|abbr|b|blockquote|br|code|del|div|dl|em|figure|h[1-6]|hr|i|iframe|img|li|ol|p|pre|q|s|small|span|strong|sub|sup|table|td|th|tr|u|ul|video)(?:\s[^<>]*)?/?> |
       &(?:\#\d+|\#x\h+|[a-z][a-z0-9]*);
     }ix
+    IMAGE_URL = /\.(?:avif|gif|jpe?g|png|webp)(?:\?|\z)/i
     HTML_TYPES = %w[html xhtml text/html application/xhtml+xml].freeze
 
     class << self
@@ -177,26 +178,29 @@ module Iklil
         guid = XML.text(guid_node) || XML.attribute(item, "about")
         link = XML.resolve_url(XML.path_text(item, "link") || permalink(guid_node), base_url)
         encoded = XML.child(item, "encoded")
-        summary = XML.markup(XML.child(item, "description"))
+        media = media_nodes(item)
+        summary = XML.markup(XML.child(item, "description") || XML.child(item, "summary") || media_description(media))
         content = encoded ? XML.markup(encoded) : summary
         content_type = encoded || content&.match?(HTML_MARKUP) ? :html : :text
         published = XML.path_text(item, "pubDate") || XML.path_text(item, "date")
-        updated = XML.path_text(item, "lastBuildDate") || XML.path_text(item, "date")
+        updated = %w[lastBuildDate date updated modified].lazy.filter_map { |name| XML.path_text(item, name) }.first
         Entry.new(
           id: guid || link || stable_id(item, content), title: XML.deep_text(XML.child(item, "title")), url: link,
           summary: summary, content: content, content_type: content_type,
           published_at: date_value(published, diagnostics, "#{path}/pubDate"),
           updated_at: date_value(updated, diagnostics, "#{path}/lastBuildDate"), authors: rss_authors(item),
-          categories: XML.children(item, "category").filter_map { |node| XML.text(node) },
+          categories: %w[category subject].flat_map { |name| XML.children(item, name).filter_map { |node| XML.text(node) } }.uniq,
           enclosures: rss_enclosures(item, base_url),
-          extensions: XML.extension_values(item, known: %w[title link guid description pubDate date lastBuildDate author category enclosure])
+          extensions: XML.extension_values(item, known: %w[title link guid description pubDate date lastBuildDate author category enclosure]),
+          image: media_image(media, base_url)
         )
       end
 
       def atom_entry(entry, base_url:, diagnostics:, path:)
         links = XML.children(entry, "link")
         link = links.find { |node| [nil, "alternate"].include?(XML.attribute(node, "rel")) }
-        summary, summary_type = atom_text(XML.child(entry, "summary"))
+        media = media_nodes(entry)
+        summary, summary_type = atom_text(XML.child(entry, "summary") || media_description(media))
         content, content_type = atom_text(XML.child(entry, "content"))
         content, content_type = summary, summary_type if content.nil?
         Entry.new(
@@ -210,7 +214,8 @@ module Iklil
             next unless XML.attribute(node, "rel") == "enclosure"
             Enclosure.new(url: XML.resolve_url(XML.attribute(node, "href"), base_url), type: XML.attribute(node, "type"), length: integer(XML.attribute(node, "length")), duration: nil, title: XML.attribute(node, "title"))
           end,
-          extensions: XML.extension_values(entry, known: %w[id title link summary content published updated author category])
+          extensions: XML.extension_values(entry, known: %w[id title link summary content published updated author category]),
+          image: media_image(media, base_url)
         )
       end
 
@@ -230,7 +235,8 @@ module Iklil
           content_type: content_type, published_at: date_value(item["date_published"], diagnostics, "#{path}/date_published"),
           updated_at: date_value(item["date_modified"], diagnostics, "#{path}/date_modified"), authors: json_authors(item["authors"] || item["author"]),
           categories: Array(item["tags"]).filter_map { |tag| json_string(tag) }, enclosures: attachments,
-          extensions: item.reject { |key, _| %w[id title url content_html content_text summary date_published date_modified author authors tags attachments].include?(key) }
+          extensions: item.reject { |key, _| %w[id title url content_html content_text summary date_published date_modified author authors tags attachments].include?(key) },
+          image: XML.resolve_url(json_string(item["image"]) || json_string(item["banner_image"]), base_url)
         )
       end
 
@@ -277,6 +283,34 @@ module Iklil
           next unless %w[enclosure content].include?(XML.local_name(node)) && (node.name == "enclosure" || XML.attribute(node, "url"))
           Enclosure.new(url: XML.resolve_url(XML.attribute(node, "url"), base_url), type: XML.attribute(node, "type"), length: integer(XML.attribute(node, "length") || XML.attribute(node, "fileSize")), duration: seconds(XML.attribute(node, "duration") || duration), title: XML.attribute(node, "title"))
         end
+      end
+
+      # The children of an entry, and what Media RSS nests in its groups and contents.
+      def media_nodes(entry, parent = entry)
+        XML.children(parent).flat_map do |node|
+          nested = %w[group content].include?(XML.local_name(node)) && node.prefix != entry.prefix
+          nested ? [node, *media_nodes(entry, node)] : [node]
+        end
+      end
+
+      def media_description(nodes)
+        nodes.find { |node| XML.local_name(node) == "description" }
+      end
+
+      # The widest picture that a feed offers for an entry.
+      def media_image(nodes, base_url)
+        images = nodes.filter_map { |node| (url = image_url(node)) && [XML.attribute(node, "width").to_i, url] }
+        XML.resolve_url(images.max_by(&:first)&.last, base_url)
+      end
+
+      def image_url(node)
+        name = XML.local_name(node)
+        url = XML.attribute(node, "url") || XML.attribute(node, "href")
+        return url || XML.path_text(node, "url") if %w[thumbnail image].include?(name)
+        return unless url && (%w[content enclosure].include?(name) || XML.attribute(node, "rel") == "enclosure")
+
+        kind = XML.attribute(node, "medium") || XML.attribute(node, "type")
+        url if kind ? kind.start_with?("image") : url.match?(IMAGE_URL)
       end
 
       def date_value(value, diagnostics, path)

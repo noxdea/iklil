@@ -31,7 +31,7 @@ discarding an entire feed. The name comes from ρ Scorpii and the Arabic
 - OPML 1.0/2.0 import and deterministic export, including one level of groups
 - Relative URL resolution, date normalization, and common namespace fields
 - Encoding/BOM handling, entity repair, and recovery from truncated or malformed XML
-- Podcast artwork and durations
+- A picture for each entry, video descriptions, podcast artwork, and durations
 - Diagnostics for invalid fields; no runtime dependency beyond REXML
 
 ## Installation
@@ -61,7 +61,9 @@ puts feed.diagnostics.map(&:message)    # warnings, if any
 
 The same `Iklil.parse` call accepts RSS, Atom, and JSON Feed bytes. Pass the
 source URL as `base_url:` so relative links resolve correctly. `Entry#content_type`
-is `:html` or `:text`; absent or invalid dates remain `nil`.
+is `:html` or `:text`; absent or invalid dates remain `nil`. `Entry#image` is the
+address of the picture that the feed offers for the entry, such as a video
+thumbnail.
 
 See [field normalization](docs/normalization.md) for format-by-format mappings.
 

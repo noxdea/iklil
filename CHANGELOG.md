@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `Entry#image`, the widest picture that Media RSS, iTunes, an image enclosure, or JSON Feed offers.
+- Use the description in a `media:group`, as in YouTube feeds, and `itunes:summary` when an entry has no other text.
+- Read `dc:subject` as a category, and `atom:updated` and `dcterms:modified` of RSS items as the update date.
+- Read articles with more than 10 KB of escaped characters. One such entry, common in GitHub release
+  feeds, lost the whole feed.
 - Add `Subscription#group`, so OPML groups survive import and export.
 - Read podcast artwork into `Feed#icon`, `itunes:duration` into `Enclosure#duration`, and
   enclosures inside `media:group`. Durations are now always whole seconds.
