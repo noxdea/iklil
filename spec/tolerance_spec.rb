@@ -197,4 +197,21 @@ RSpec.describe Iklil do
       expect(item.enclosures.map(&:to_h)).to eq([{ url: "https://e.test/a.mp3", type: nil, length: 12, duration: 1, title: nil }])
     end
   end
+
+  describe "OPML" do
+    it "keeps groups across a round trip" do
+      source = [{ title: "A&B", xml_url: "https://a.test/?x=1&y=2", group: "News" }, { title: "C\u0001", xml_url: "https://c.test/" }]
+      result = described_class.parse_opml(described_class.render_opml(source))
+
+      expect(result.map(&:group)).to eq(["News", nil])
+      expect(described_class.parse_opml(described_class.render_opml(result))).to eq(result)
+    end
+
+    it "repairs malformed files and rejects other input" do
+      result = described_class.parse_opml("<opml><body><outline text='G'><outline text='A&B' xmlUrl='https://a.test/?x&y'/>")
+
+      expect(result.map { |item| [item.title, item.xml_url, item.group] }).to eq([["A&B", "https://a.test/?x&y", "G"]])
+      expect { described_class.parse_opml("nope") }.to raise_error(Iklil::Error)
+    end
+  end
 end

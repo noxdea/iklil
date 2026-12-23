@@ -5,8 +5,7 @@ module Iklil
     module_function
 
     def parse(bytes)
-      text = Preprocess.call(bytes)
-      document = REXML::Document.new(text)
+      document, = XML.document(Preprocess.call(bytes))
       outlines = document.root && document.root.elements.to_a("body//outline")
       outlines ||= []
       outlines.filter_map do |outline|
@@ -18,11 +17,19 @@ module Iklil
           xml_url: xml_url,
           html_url: XML.attribute(outline, "htmlUrl") || XML.attribute(outline, "htmlurl"),
           type: XML.attribute(outline, "type"), text: XML.attribute(outline, "text"),
-          description: XML.attribute(outline, "description"), language: XML.attribute(outline, "language")
+          description: XML.attribute(outline, "description"), language: XML.attribute(outline, "language"),
+          group: parent_title(outline) || XML.attribute(outline, "category")
         )
       end
     rescue REXML::ParseException => error
       raise Error, "invalid OPML: #{error.message}"
+    end
+
+    def parent_title(outline)
+      parent = outline.parent
+      return unless XML.local_name(parent) == "outline"
+
+      XML.attribute(parent, "text") || XML.attribute(parent, "title")
     end
 
     def render(subscriptions, title:)
@@ -73,7 +80,7 @@ module Iklil
     end
 
     def escape(value)
-      CGI.escapeHTML(value.to_s)
+      CGI.escapeHTML(Preprocess.strip_control_chars(value.to_s))
     end
   end
 end

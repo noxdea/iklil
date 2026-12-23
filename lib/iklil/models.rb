@@ -32,6 +32,10 @@ module Iklil
   end
 
   Subscription = Data.define(
-    :title, :xml_url, :html_url, :type, :text, :description, :language
-  )
+    :title, :xml_url, :html_url, :type, :text, :description, :language, :group
+  ) do
+    def initialize(group: nil, **fields)
+      super(group: group, **fields)
+    end
+  end
 end

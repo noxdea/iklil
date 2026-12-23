@@ -60,6 +60,7 @@ module Iklil
     attr_reader text: String?
     attr_reader description: String?
     attr_reader language: String?
+    attr_reader group: String?
   end
 
   def self.parse: (String | IO, base_url: String?, encoding: Symbol | String | Encoding) -> Feed
