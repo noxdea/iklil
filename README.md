@@ -28,9 +28,10 @@ discarding an entire feed. The name comes from ρ Scorpii and the Arabic
 ## Features
 
 - RSS 0.90, 0.91, 0.92, 1.0 (RDF), and 2.0; Atom 1.0; JSON Feed 1.0 and 1.1
-- OPML 1.0/2.0 import and deterministic export
+- OPML 1.0/2.0 import and deterministic export, including one level of groups
 - Relative URL resolution, date normalization, and common namespace fields
-- Encoding/BOM handling, entity repair, and recovery from truncated XML
+- Encoding/BOM handling, entity repair, and recovery from truncated or malformed XML
+- Podcast artwork and durations
 - Diagnostics for invalid fields; Ruby standard library only
 
 ## Installation
@@ -41,7 +42,8 @@ Add `gem "iklil"` to your Gemfile and run `bundle install`, or install directly:
 gem install iklil
 ```
 
-Requires Ruby 3.2 or newer.
+Requires Ruby 3.2 or newer. REXML ships with Ruby as a bundled gem, so an
+application that uses Bundler must also list `gem "rexml"`.
 
 ## Quick start
 
@@ -70,6 +72,9 @@ See [field normalization](docs/normalization.md) for format-by-format mappings.
 subscriptions = Iklil.parse_opml(File.binread("subscriptions.opml"))
 File.write("copy.opml", Iklil.render_opml(subscriptions, title: "My feeds"))
 ```
+
+`Subscription#group` holds the title of the enclosing outline, and `render_opml`
+writes it back. Outlines nested more deeply keep only their nearest group.
 
 ## Safety and scope
 

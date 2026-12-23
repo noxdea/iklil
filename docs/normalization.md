@@ -2,7 +2,8 @@
 
 Iklil maps each supported input to the same `Feed`, `Entry`, and `Enclosure`
 models. Missing values remain `nil`; malformed values add a warning to
-`Feed#diagnostics` rather than aborting the complete feed.
+`Feed#diagnostics` rather than aborting the complete feed. XML that had to be
+repaired, such as a truncated download, adds the warning `repaired malformed XML`.
 
 | Common field | RSS 2.0 / RSS 0.9x | RSS 1.0 | Atom 1.0 | JSON Feed |
 | --- | --- | --- | --- | --- |
@@ -12,9 +13,16 @@ models. Missing values remain `nil`; malformed values add a warning to
 | `updated_at` | `lastBuildDate` | `dc:date` | `updated` | `date_modified` |
 | `summary` | `description` | `description` | `summary` | `summary` |
 | `content` | `content:encoded`, then `description` | `content:encoded`, then `description` | `content`, then `summary` | `content_html`, then `content_text`, then `summary` |
-| `content_type` | `:html` for `content:encoded`, otherwise `:text` | same | `type="html"`/`xhtml` => `:html` | `content_html` => `:html`, otherwise `:text` |
-| `url` | `link` | `link` | alternate `link` | `url` |
+| `content_type` | `:html` for `content:encoded` or a `description` that contains HTML markup, otherwise `:text` | same | `type="html"`/`xhtml` => `:html`, of whichever element supplied the content | `content_html` => `:html`, otherwise `:text` |
+| `url` | `link`, then a permalink `guid` | `link` | alternate `link` | `url`, then `external_url` |
+| `enclosures` | `enclosure`, `media:content` | same | `link rel="enclosure"` | `attachments` |
+| `Feed#icon` | `image/url`, then `itunes:image` | `image/url` | `icon` | `icon` |
 
 Relative URLs are resolved against the caller's `base_url` and inherited
-`xml:base` values. Namespace fields not needed for the common model are kept
-in `Entry#extensions` under their original qualified name.
+`xml:base` values. `Enclosure#duration` is in whole seconds, and falls back to
+`itunes:duration` for RSS.
+
+Namespace fields not needed for the common model are kept in `Entry#extensions`
+under their original qualified name. Text becomes a `String`. An element with
+child elements, or with attributes but no text, becomes a `Hash`. Repeated
+elements become an `Array`.
