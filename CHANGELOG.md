@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Parse large XML feeds in about a third less time.
+- Parse large XML feeds in 15 to 20% less time.
 
 ## 0.1.1 — 2026-12-24
 
