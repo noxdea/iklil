@@ -10,7 +10,6 @@ module Iklil
     module_function
 
     XML_DECLARATION = /\A\s*<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)["']/im
-    VALID_ENTITIES = %w[amp apos gt lt quot].freeze
     # HTML 4 character entities as name_codepoint.
     NAMED_ENTITIES = %w[
       AElig_c6 Aacute_c1 Acirc_c2 Agrave_c0 Alpha_391 Aring_c5 Atilde_c3 Auml_c4 Beta_392 Ccedil_c7
@@ -59,7 +58,7 @@ module Iklil
     /imx
     UNSAFE_MARKUP = /
       <!\[CDATA\[.*?(?:\]\]>|\z) | <!--.*?(?:-->|\z) | <!(?:DOCTYPE|ENTITY)\b[^>]*>? |
-      &(?:(\#\d{1,8}|\#x\h{1,8}|[a-z][a-z0-9]*);)?
+      &(?!(?-i:amp|lt|gt|quot|apos);)(?:(\#\d{1,8}|\#x\h{1,8}|[a-z][a-z0-9]*);)?
     /imx
 
     def call(bytes, encoding: :auto)
@@ -109,8 +108,6 @@ module Iklil
     end
 
     def repair_reference(reference)
-      return "&#{reference};" if VALID_ENTITIES.include?(reference)
-
       code = if reference.start_with?("#")
                windows_1252(reference.match?(/\A#x/i) ? reference[2..].to_i(16) : reference[1..].to_i)
              else

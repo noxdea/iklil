@@ -26,7 +26,7 @@ module Iklil
     end
 
     def local_name(element)
-      element.name.to_s.split(":").last
+      element.name
     end
 
     # Prefers the parent's own vocabulary, so that atom:link or media:title cannot
@@ -53,7 +53,7 @@ module Iklil
       return nil unless element
 
       element.attributes.each_attribute do |attribute|
-        return attribute.value if attribute.expanded_name == name || attribute.name == name || attribute.name.split(":").last == name
+        return attribute.value if attribute.expanded_name == name || attribute.name == name
       end
       nil
     end

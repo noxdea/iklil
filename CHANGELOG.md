@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Parse large XML feeds in about a third less time.
+
 ## 0.1.1 — 2026-12-24
 
 - Add `Entry#image`, the widest picture that Media RSS, iTunes, an image enclosure, or JSON Feed offers.
