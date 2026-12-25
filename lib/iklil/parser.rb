@@ -90,10 +90,10 @@ module Iklil
         end.first
         Feed.new(
           title: XML.deep_text(XML.child(channel, "title")),
-          subtitle: XML.markup(XML.child(channel, "description")),
+          subtitle: XML.markup(XML.child(channel, "description") || XML.child(channel, "subtitle") || XML.child(channel, "summary")),
           url: self_url || feed_base,
           site_url: XML.resolve_url(XML.path_text(channel, "link"), feed_base),
-          updated_at: date_value(XML.path_text(channel, "lastBuildDate"), diagnostics, "channel/lastBuildDate"),
+          updated_at: date_value(first_text(channel, %w[lastBuildDate pubDate date modified updated]), diagnostics, "channel/lastBuildDate"),
           language: XML.path_text(channel, "language"),
           icon: rss_icon(channel, feed_base),
           authors: rss_authors(channel),
@@ -112,10 +112,10 @@ module Iklil
         end
         Feed.new(
           title: XML.deep_text(XML.child(channel, "title")),
-          subtitle: XML.markup(XML.child(channel, "description")),
+          subtitle: XML.markup(XML.child(channel, "description") || XML.child(channel, "subtitle") || XML.child(channel, "summary")),
           url: feed_base,
           site_url: XML.resolve_url(XML.path_text(channel, "link"), feed_base),
-          updated_at: date_value(XML.path_text(channel, "date"), diagnostics, "channel/date"),
+          updated_at: date_value(first_text(channel, %w[date modified]), diagnostics, "channel/date"),
           language: XML.path_text(channel, "language"),
           icon: rss_icon(root, feed_base),
           authors: rss_authors(channel),
@@ -182,8 +182,8 @@ module Iklil
         summary = XML.markup(XML.child(item, "description") || XML.child(item, "summary") || media_description(media))
         content = encoded ? XML.markup(encoded) : summary
         content_type = encoded || content&.match?(HTML_MARKUP) ? :html : :text
-        published = XML.path_text(item, "pubDate") || XML.path_text(item, "date")
-        updated = %w[lastBuildDate date updated modified].lazy.filter_map { |name| XML.path_text(item, name) }.first
+        published = first_text(item, %w[pubDate date issued])
+        updated = first_text(item, %w[lastBuildDate date updated modified])
         Entry.new(
           id: guid || link || stable_id(item, content), title: XML.deep_text(XML.child(item, "title")), url: link,
           summary: summary, content: content, content_type: content_type,
@@ -240,13 +240,23 @@ module Iklil
         )
       end
 
+      def first_text(element, names)
+        names.lazy.filter_map { |name| XML.path_text(element, name) }.first
+      end
+
       def rss_authors(element)
-        %w[author creator].filter_map { |name| XML.children(element, name).filter_map { |node| XML.text(node) } }.flatten.uniq
+        %w[author creator].flat_map { |name| XML.children(element, name).filter_map { |node| XML.text(node) } }.map { |value| author_name(value) }.uniq
+      end
+
+      # RSS 2.0 authors are addresses such as "ada@example.com (Ada)".
+      def author_name(value)
+        name = value[/\A[^\s@()]+@[^\s@()]+\s*\((.+)\)\z/, 1] || value[/\A([^<>()]+?)\s*[<(][^\s@<>()]+@[^\s@<>()]+[>)]\z/, 1]
+        name ? name.strip.delete_prefix('"').delete_suffix('"') : value
       end
 
       def atom_authors(element)
         XML.children(element, "author").filter_map do |author|
-          XML.deep_text(XML.child(author, "name")) || XML.text(author)
+          XML.deep_text(XML.child(author, "name")) || XML.text(author) || XML.path_text(author, "email")
         end.uniq
       end
 

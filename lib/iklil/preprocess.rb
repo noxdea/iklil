@@ -50,6 +50,8 @@ module Iklil
       "utf-16" => "UTF-8", "utf-16le" => "UTF-8", "utf-16be" => "UTF-8"
     }.freeze
 
+    C1_CONTROL = /[\u0080-\u009F]/
+
     XML_PROLOG = /\A\s*<\?xml\s[^>]*>/
     DOCTYPE = /
       \A((?>\s+|<\?.*?\?>|<!--.*?-->)*+)
@@ -87,9 +89,16 @@ module Iklil
 
     def decode(bytes, encoding)
       source = encoding.is_a?(Encoding) ? encoding : Encoding.find(encoding.to_s)
+      source = Encoding::Windows_1252 if source == Encoding::UTF_8 && western?(bytes)
       bytes.dup.force_encoding(source).encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "\uFFFD").scrub("\uFFFD")
     rescue Encoding::ConverterNotFoundError, TypeError
       bytes.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
+    end
+
+    # Whether text that should be UTF-8 has accents, but none in UTF-8. A download may end inside a character.
+    def western?(bytes)
+      text = bytes.byteslice(0, [bytes.bytesize - 3, 0].max).force_encoding(Encoding::UTF_8)
+      !text.valid_encoding? && text.scrub("").ascii_only?
     end
 
     # Removes comments and DTDs, and escapes references that XML does not define.
@@ -124,7 +133,9 @@ module Iklil
     end
 
     def strip_control_chars(text)
-      text.delete("\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF")
+      text = text.delete("\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF")
+      # Windows-1252 punctuation that was converted as if it were Latin-1.
+      text.match?(C1_CONTROL) ? text.gsub(C1_CONTROL) { |character| [windows_1252(character.ord)].pack("U") } : text
     end
 
     def xml_character?(number)

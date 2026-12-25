@@ -9,8 +9,10 @@ repaired, such as a truncated download, adds the warning `repaired malformed XML
 | --- | --- | --- | --- | --- |
 | `id` | `guid`, then `link`, then SHA-256 | `rdf:about`, then `link`, then SHA-256 | `id`, then link, then SHA-256 | `id`, then `url`, then SHA-256 |
 | `title` | `title` | `title` | `title` | `title` |
-| `published_at` | `pubDate`, `date` | `dc:date`, `date` | `published` | `date_published` |
+| `published_at` | `pubDate`, `date`, `dcterms:issued` | `dc:date`, `dcterms:issued` | `published` | `date_published` |
 | `updated_at` | `lastBuildDate`, then `dc:date`, `atom:updated`, or `dcterms:modified` | same | `updated` | `date_modified` |
+| `authors` | name in `author` or `dc:creator`, such as `ada@example.com (Ada)`, or else the whole text | same | `name`, then `email` | `name`, then `url` |
+| `Feed#updated_at` | `lastBuildDate`, then `pubDate`, `dc:date`, `dcterms:modified` | `dc:date`, then `dcterms:modified` | `updated` | `date_modified` |
 | `summary` | `description`, then `itunes:summary`, then `media:description` | same | `summary`, then `media:description` | `summary` |
 | `content` | `content:encoded`, then `summary` | same | `content`, then `summary` | `content_html`, then `content_text`, then `summary` |
 | `content_type` | `:html` for `content:encoded` or a `description` that contains HTML markup, otherwise `:text` | same | `type="html"`/`xhtml` => `:html`, of whichever element supplied the content | `content_html` => `:html`, otherwise `:text` |

@@ -92,6 +92,17 @@ RSpec.describe Iklil do
       end
     end
 
+    it "reads text that is not UTF-8 without a declaration as Windows-1252" do
+      source = rss("<title>España – “café”</title>").sub(/<\?xml.*?\?>/, "")
+      expect(described_class.parse(source.encode("Windows-1252").b).title).to eq("España – “café”")
+      expect(described_class.parse(source.b.sub("é".b, "é\xFF".b)).title).to eq("España – “café\uFFFD”")
+      expect(described_class.parse("<rss version='2.0'><channel><title>日".b.byteslice(0..-2)).title).to eq("\uFFFD")
+    end
+
+    it "repairs Windows-1252 punctuation converted as Latin-1" do
+      expect(described_class.parse(rss("<title>don\u0092t\u0085</title>")).title).to eq("don’t…")
+    end
+
     it "detects UTF-16 with and without a byte order mark" do
       source = '<?xml version="1.0" encoding="UTF-16"?><rss version="2.0"><channel><title>日本</title></channel></rss>'
       ["UTF-16LE", "UTF-16BE"].each do |encoding|
@@ -164,6 +175,20 @@ RSpec.describe Iklil do
         '<category>a</category><dc:subject xmlns:dc="http://purl.org/dc/elements/1.1/">b</dc:subject>')
 
       expect([fields.content, fields.updated_at, fields.categories]).to eq(["Notes", Time.utc(2026, 1, 2), %w[a b]])
+    end
+
+    it "shows the names of authors that are given as addresses" do
+      {
+        "ada@e.test (Ada Lovelace)" => "Ada Lovelace", "Ada &lt;ada@e.test&gt;" => "Ada", '"Ada L." &lt;ada@e.test&gt;' => "Ada L.",
+        "Ada (ada@e.test)" => "Ada", "ada@e.test" => "ada@e.test", "Ada (guest)" => "Ada (guest)"
+      }.each { |author, name| expect(entry("<author>#{author}</author>").authors).to eq([name]) }
+    end
+
+    it "dates a channel by its other elements" do
+      %w[pubDate dc:date dcterms:modified].each do |name|
+        feed = described_class.parse(%(<rss version="2.0" xmlns:dc="urn:dc" xmlns:dcterms="urn:t"><channel><#{name}>2026-01-02T03:04:05Z</#{name}></channel></rss>))
+        expect(feed.updated_at).to eq(Time.utc(2026, 1, 2, 3, 4, 5))
+      end
     end
 
     it "rejects dates without a year" do
