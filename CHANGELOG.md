@@ -6,6 +6,10 @@
 - Show the name of RSS authors given as `ada@example.com (Ada)` or `Ada <ada@example.com>`, and the address of Atom authors without a name.
 - Date a channel by `pubDate`, `dc:date`, or `dcterms:modified` if it has no `lastBuildDate`, and an entry by `dcterms:issued`.
 - Read feeds that should be UTF-8 but have only Windows-1252 accents, and repair punctuation that was converted as Latin-1.
+- Decode Base64 text in Atom feeds, and leave out embedded binary data. Both were shown as Base64.
+- Add `Entry#base_url`, the `xml:base` for relative links in the content.
+- Read `modified`, `issued`, and `tagline` of Atom 0.3 feeds, use the `logo` of an Atom feed without an `icon`, and
+  read the `managingEditor` of an RSS channel as its author.
 - Use `itunes:subtitle` or `itunes:summary` for a channel without a description.
 
 ## 0.1.1 — 2026-12-24

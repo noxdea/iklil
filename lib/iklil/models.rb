@@ -11,10 +11,10 @@ module Iklil
 
   Entry = Data.define(
     :id, :title, :url, :summary, :content, :content_type,
-    :published_at, :updated_at, :authors, :categories, :enclosures, :extensions, :image
+    :published_at, :updated_at, :authors, :categories, :enclosures, :extensions, :image, :base_url
   ) do
-    def initialize(image: nil, **fields)
-      super(image: image, **fields)
+    def initialize(image: nil, base_url: nil, **fields)
+      super(image: image, base_url: base_url, **fields)
     end
 
     def html?

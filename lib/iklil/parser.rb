@@ -135,13 +135,13 @@ module Iklil
           atom_entry(entry, base_url: XML.base_url(feed_base, entry), diagnostics: diagnostics, path: "entry[#{index}]")
         end
         Feed.new(
-          title: XML.deep_text(XML.child(root, "title")),
-          subtitle: XML.deep_text(XML.child(root, "subtitle")),
+          title: atom_line(XML.child(root, "title")),
+          subtitle: atom_line(XML.child(root, "subtitle") || XML.child(root, "tagline")),
           url: XML.resolve_url(XML.attribute(self_url, "href"), feed_base) || feed_base,
           site_url: XML.resolve_url(XML.attribute(site_url, "href"), feed_base),
-          updated_at: date_value(XML.path_text(root, "updated"), diagnostics, "updated"),
+          updated_at: date_value(first_text(root, %w[updated modified]), diagnostics, "updated"),
           language: XML.attribute(root, "lang"),
-          icon: XML.resolve_url(XML.path_text(root, "icon"), feed_base),
+          icon: XML.resolve_url(first_text(root, %w[icon logo]), feed_base),
           authors: atom_authors(root),
           entries: entries,
           format: :atom,
@@ -192,7 +192,7 @@ module Iklil
           categories: %w[category subject].flat_map { |name| XML.children(item, name).filter_map { |node| XML.text(node) } }.uniq,
           enclosures: rss_enclosures(item, base_url),
           extensions: XML.extension_values(item, known: %w[title link guid description pubDate date lastBuildDate author category enclosure]),
-          image: media_image(media, base_url)
+          image: media_image(media, base_url), base_url: content_base(encoded || item, base_url)
         )
       end
 
@@ -200,22 +200,23 @@ module Iklil
         links = XML.children(entry, "link")
         link = links.find { |node| [nil, "alternate"].include?(XML.attribute(node, "rel")) }
         media = media_nodes(entry)
+        body = XML.child(entry, "content")
         summary, summary_type = atom_text(XML.child(entry, "summary") || media_description(media))
-        content, content_type = atom_text(XML.child(entry, "content"))
+        content, content_type = atom_text(body)
         content, content_type = summary, summary_type if content.nil?
         Entry.new(
           id: XML.path_text(entry, "id") || XML.resolve_url(XML.attribute(link, "href"), base_url) || stable_id(entry, content),
-          title: XML.deep_text(XML.child(entry, "title")), url: XML.resolve_url(XML.attribute(link, "href"), base_url),
+          title: atom_line(XML.child(entry, "title")), url: XML.resolve_url(XML.attribute(link, "href"), base_url),
           summary: summary, content: content, content_type: content_type,
-          published_at: date_value(XML.path_text(entry, "published"), diagnostics, "#{path}/published"),
-          updated_at: date_value(XML.path_text(entry, "updated"), diagnostics, "#{path}/updated"),
+          published_at: date_value(first_text(entry, %w[published issued]), diagnostics, "#{path}/published"),
+          updated_at: date_value(first_text(entry, %w[updated modified]), diagnostics, "#{path}/updated"),
           authors: atom_authors(entry), categories: XML.children(entry, "category").filter_map { |node| XML.attribute(node, "term") || XML.text(node) },
           enclosures: links.filter_map do |node|
             next unless XML.attribute(node, "rel") == "enclosure"
             Enclosure.new(url: XML.resolve_url(XML.attribute(node, "href"), base_url), type: XML.attribute(node, "type"), length: integer(XML.attribute(node, "length")), duration: nil, title: XML.attribute(node, "title"))
           end,
           extensions: XML.extension_values(entry, known: %w[id title link summary content published updated author category]),
-          image: media_image(media, base_url)
+          image: media_image(media, base_url), base_url: content_base(body || entry, base_url)
         )
       end
 
@@ -245,7 +246,7 @@ module Iklil
       end
 
       def rss_authors(element)
-        %w[author creator].flat_map { |name| XML.children(element, name).filter_map { |node| XML.text(node) } }.map { |value| author_name(value) }.uniq
+        %w[author creator managingEditor].flat_map { |name| XML.children(element, name).filter_map { |node| XML.text(node) } }.map { |value| author_name(value) }.uniq
       end
 
       # RSS 2.0 authors are addresses such as "ada@example.com (Ada)".
@@ -272,7 +273,35 @@ module Iklil
         return [nil, :text] unless node
 
         type = XML.attribute(node, "type").to_s.downcase
+        if base64?(node, type)
+          value = decoded(node)
+          return [value, value&.match?(HTML_MARKUP) ? :html : :text]
+        end
         [XML.markup(node), HTML_TYPES.include?(type) || node.has_elements? ? :html : :text]
+      end
+
+      def atom_line(node)
+        node && base64?(node, XML.attribute(node, "type").to_s.downcase) ? decoded(node) : XML.deep_text(node)
+      end
+
+      # Atom 1.0 encodes media other than text and XML, and Atom 0.3 whatever says so.
+      def base64?(node, type)
+        return false if node.has_elements?
+
+        XML.attribute(node, "mode") == "base64" || (type.include?("/") && !type.match?(%r{\Atext/|[/+]xml\b|html}) && XML.text(node).to_s.match?(%r{\A[\w+/\s]+={0,2}\z}))
+      end
+
+      # Pictures and other binary data are no text to show.
+      def decoded(node)
+        value = XML.text(node).to_s.unpack1("m").force_encoding(Encoding::UTF_8)
+        value.strip if value.valid_encoding? && value.match?(/\S/) && !value.include?("\0")
+      end
+
+      # The address that xml:base declares for relative links in the content.
+      def content_base(node, base_url)
+        declared = node
+        declared = declared.parent until !declared.is_a?(REXML::Element) || XML.attribute(declared, "base")
+        XML.base_url(base_url, node) if declared.is_a?(REXML::Element)
       end
 
       # RSS 2.0 makes a guid the item's address unless isPermaLink says otherwise.

@@ -49,4 +49,36 @@ RSpec.describe Iklil do
     expect(result.first.xml_url).to eq("https://example.test/feed.xml")
     expect(result.first.title).to eq("Ruby")
   end
+
+  it "decodes Base64 text and leaves out binary data" do
+    feed = Iklil.parse(<<~XML)
+      <feed xmlns="http://www.w3.org/2005/Atom"><title mode="base64">#{["Notes"].pack("m0")}</title>
+        <entry><id>1</id><content type="application/octet-stream">#{["<b>\u00e9t\u00e9</b>"].pack("m")}</content></entry>
+        <entry><id>2</id><content type="image/png">#{["\x89PNG\0\xff".b].pack("m")}</content><summary>A picture</summary></entry>
+        <entry><id>3</id><content type="application/json">{"a": 1}</content></entry>
+        <entry><id>4</id><content type="text/plain">Notes</content></entry>
+      </feed>
+    XML
+    expect(feed.title).to eq("Notes")
+    expect(feed.entries.map(&:content)).to eq(["<b>\u00e9t\u00e9</b>", "A picture", '{"a": 1}', "Notes"])
+    expect(feed.entries.map(&:content_type)).to eq(%i[html text text text])
+  end
+
+  it "reads Atom 0.3 dates and taglines, and the logo" do
+    feed = Iklil.parse('<feed version="0.3" xmlns="http://purl.org/atom/ns#"><tagline>Short</tagline><modified>2004-01-02T00:00:00Z</modified>' \
+      "<logo>/logo.png</logo><entry><issued>2004-01-01T00:00:00Z</issued><modified>2004-01-03T00:00:00Z</modified></entry></feed>", base_url: "https://example.com/feed")
+    expect([feed.subtitle, feed.icon, feed.updated_at]).to eq(["Short", "https://example.com/logo.png", Time.utc(2004, 1, 2)])
+    expect([feed.entries.first.published_at, feed.entries.first.updated_at]).to eq([Time.utc(2004, 1, 1), Time.utc(2004, 1, 3)])
+  end
+
+  it "tells the declared base of relative links in the content" do
+    feed = Iklil.parse('<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/blog/"><entry><id>1</id><content xml:base="2024/">x</content></entry>' \
+      "<entry><id>2</id></entry></feed>", base_url: "https://example.com/feed")
+    expect(feed.entries.map(&:base_url)).to eq(%w[https://example.com/blog/2024/ https://example.com/blog/])
+    expect(Iklil.parse("<rss><channel><item><title>x</title></item></channel></rss>", base_url: "https://example.com/").entries.first.base_url).to be_nil
+  end
+
+  it "reads the managing editor of a channel" do
+    expect(Iklil.parse("<rss><channel><managingEditor>ada@example.com (Ada)</managingEditor></channel></rss>").authors).to eq(["Ada"])
+  end
 end
