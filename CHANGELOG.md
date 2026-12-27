@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-28
 
 - Parse large XML feeds in 15 to 20% less time.
 - Show the name of RSS authors given as `ada@example.com (Ada)` or `Ada <ada@example.com>`, and the address of Atom authors without a name.
