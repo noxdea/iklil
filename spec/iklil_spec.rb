@@ -148,4 +148,19 @@ RSpec.describe Iklil do
     lower = Iklil.parse_opml('<opml><body><outline text="C" xmlurl="https://c.test/feed" htmlurl="https://c.test/"/></body></opml>').first
     expect([lower.xml_url, lower.html_url]).to eq(["https://c.test/feed", "https://c.test/"])
   end
+
+  it "ignores durations that are not times" do
+    durations = ["90", "1:30", "1:02:03", " 5 ", "1:30.7", "x", "1:2:3:4", "-1"].map do |text|
+      Iklil.parse("<rss xmlns:i='urn:i'><channel><item><enclosure url='u'/><i:duration>#{text}</i:duration></item></channel></rss>").entries.first.enclosures.first.duration
+    end
+    expect(durations).to eq([90, 90, 3723, 5, 90, nil, nil, nil])
+  end
+
+  it "reads an RSS feed's own address, and items beside the channel" do
+    feed = Iklil.parse(<<~XML, base_url: "https://e.test/")
+      <rss xmlns:atom="http://www.w3.org/2005/Atom"><channel><link>/home</link><atom:link rel="hub" href="/hub"/><atom:link rel="self" href="/feed"/>
+        <subtitle>S</subtitle></channel><item><title>One</title></item></rss>
+    XML
+    expect([feed.url, feed.site_url, feed.subtitle, feed.entries.map(&:title)]).to eq(["https://e.test/feed", "https://e.test/home", "S", ["One"]])
+  end
 end
