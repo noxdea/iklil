@@ -265,6 +265,16 @@ RSpec.describe Iklil do
       expect([item.id, item.url, item.categories]).to eq(["5", "https://e.test/x", ["a"]])
       expect(item.enclosures.map(&:to_h)).to eq([{ url: "https://e.test/a.mp3", type: nil, length: 12, duration: 1, title: nil }])
     end
+
+    it "reads the content, the summary, and the authors of a JSON feed" do
+      feed = json({ feed_url: "/feed", authors: [{ name: "New" }], author: { name: "Old" } }, content_html: "<b>x</b>", summary: "S", date_published: "")
+      entry = feed.entries.first
+      expect([feed.url, feed.authors]).to eq(["https://e.test/feed", ["New"]])
+      expect([entry.content, entry.content_type, entry.summary, entry.published_at, feed.diagnostics]).to eq(["<b>x</b>", :html, "S", nil, []])
+      expect(json(author: { name: "Al" }).url).to eq("https://e.test/")
+      items = json({ items: [{ title: "a" }, { title: "b" }, { title: "a" }] }).entries.map(&:id)
+      expect([items.uniq.length, items[0]]).to eq([2, items[2]])
+    end
   end
 
   describe "OPML" do
@@ -281,6 +291,76 @@ RSpec.describe Iklil do
 
       expect(result.map { |item| [item.title, item.xml_url, item.group] }).to eq([["A&B", "https://a.test/?x&y", "G"]])
       expect { described_class.parse_opml("nope") }.to raise_error(Iklil::Error)
+    end
+  end
+
+  describe "details of the formats" do
+    it "reads OPML without outlines and does not take the body for a group" do
+      expect(described_class.parse_opml("")).to eq([])
+      expect(described_class.parse_opml('<opml><body text="B" title="B"><outline text="A" xmlUrl="u"/></body></opml>').map(&:group)).to eq([nil])
+      expect(described_class.render_opml([{ xml_url: "a", title: "A" }])).to include('text="A" title="A"')
+      expect(described_class.render_opml([{ xml_url: "b", text: "B" }])).to include('text="B" title="B"')
+    end
+
+    it "takes the summary of a channel for its subtitle, and reports no problems" do
+      rss1 = described_class.parse("<rdf:RDF xmlns:rdf='r'><channel><summary>S</summary></channel></rdf:RDF>")
+      atom = described_class.parse("<feed><title>T</title></feed>")
+      expect(described_class.parse("<rss><channel><summary>S</summary></channel></rss>").subtitle).to eq("S")
+      expect([rss1.subtitle, rss1.diagnostics, atom.diagnostics]).to eq(["S", [], []])
+    end
+
+    it "resolves links from the innermost xml:base" do
+      base = ->(item) { described_class.parse("<rss xmlns:content='c'><channel><item xml:base='https://i.test/'>#{item}</item></channel></rss>").entries.first.base_url }
+      expect(base.call("<description>x</description>")).to eq("https://i.test/")
+      expect(base.call("<content:encoded xml:base='https://c.test/'>x</content:encoded>")).to eq("https://c.test/")
+    end
+
+    it "decodes only Base64 that holds text" do
+      title = ->(xml) { described_class.parse("<feed><title mode='base64'>#{xml}</title><entry><id>1</id></entry></feed>").then { |feed| [feed.title, feed.entries.length] } }
+      expect(title.call("<b>bold</b>")).to eq(["bold", 1])
+      expect(title.call(["\xFF\xFEx".b].pack("m0"))).to eq([nil, 1])
+    end
+
+    it "takes only media elements for enclosures, pictures, and descriptions" do
+      item = entry('<media:content><media:thumbnail url="/t.png"/></media:content><link>/photo.png</link>')
+      expect([item.enclosures, item.image]).to eq([[], "/t.png"])
+      other = entry("<itunes:owner><description>Hidden</description></itunes:owner>")
+      expect([other.summary, other.extensions]).to eq([nil, { "itunes:owner" => { "description" => "Hidden" } }])
+      atom = ->(link) { described_class.parse("<feed><entry>#{link}</entry></feed>").entries.first.image }
+      expect(atom.call('<link href="/a.png"/>')).to be_nil
+      expect(atom.call('<link rel="enclosure" href="/a.png"/>')).to eq("/a.png")
+    end
+
+    it "leaves namespace declarations out of extensions" do
+      item = entry('<x:y xmlns:x="urn:x" xmlns="urn:z" a="1"/>')
+      expect(item.extensions).to eq("x:y" => { "a" => "1" })
+    end
+  end
+
+  describe "damaged input" do
+    def title(source, **options) = described_class.parse(source, **options).title
+
+    it "tells UTF-8 that was cut off from Windows-1252" do
+      head = "<rss><channel><title>".b
+      expect(title(head + "\u{1F600}".b.byteslice(0, 3))).to eq("\uFFFD")
+      expect(title(head + "\xE9abc".b)).to eq("éabc")
+      expect(title(head + "Espa\xF1a</title></channel></rss>".b, encoding: "UTF-8")).to eq("España")
+      expect(title("\xEF\xBB\xBF".b + "<?xml version='1.0' encoding='Shift_JIS'?><rss><channel><title>日本</title></channel></rss>".b)).to eq("日本")
+      expect(title("\uFEFF<rss><channel><title>日本</title></channel></rss>".dup.force_encoding("Windows-1252"))).to eq("日本")
+    end
+
+    it "keeps references to line breaks, and escapes those that XML forbids" do
+      expect(title("<rss><channel><title>|&#10;|&#13;|&#xFFFF;|</title></channel></rss>")).to eq("|\n|\r|&#xFFFF;|")
+    end
+
+    it "reads unquoted attributes, links without an end, and stray angle brackets" do
+      feed = described_class.parse("<rss><channel><title lang=en>1 < 2</title><link href=/z><item><title>One</title><link>/1</link></item><item><title>Two</title>")
+      expect(described_class.parse("<feed><link href=/z><title>T").site_url).to eq("/z")
+      expect([feed.title, feed.entries.map { |item| [item.title, item.url] }]).to eq(["1 < 2", [["One", "/1"], ["Two", nil]]])
+    end
+
+    it "reads what comes before elements that nest without an end" do
+      expect(title("<rss><channel><title>#{"<b>" * 50_000}T")).to eq("T")
     end
   end
 end
